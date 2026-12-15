@@ -7,10 +7,13 @@ const PORT = process.env.PORT || 10000;
 const SECRET = process.env.SECRET || "";
 const app = express();
 
+const HAY_COOKIES = existsSync("/tmp/cookies.txt");
+
 const BASE = [
   "--no-playlist", "--no-warnings", "--no-progress",
-  ...(existsSync("/tmp/cookies.txt") ? ["--cookies", "/tmp/cookies.txt"] : []),
-  "--extractor-args", "youtube:player_client=web,android,tv_simply",
+  ...(HAY_COOKIES ? ["--cookies", "/tmp/cookies.txt"] : []),
+  "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
+  "--extractor-args", "youtube:player_client=mweb,web_safari,tv,web_embedded;fetch_pot=always",
 ];
 
 const cache = new Map();
@@ -22,13 +25,24 @@ app.use((req, res, next) => {
   next();
 });
 
-function run(args) {
+function run(args, ms = 45000) {
   return new Promise((ok, ko) => {
     const p = spawn("yt-dlp", args);
-    let out = "", err = "";
+    let out = "", err = "", listo = false;
+    const t = setTimeout(() => {
+      if (listo) return;
+      listo = true;
+      try { p.kill("SIGKILL"); } catch (_) {}
+      ko(new Error("timeout"));
+    }, ms);
     p.stdout.on("data", (d) => (out += d));
     p.stderr.on("data", (d) => (err += d));
-    p.on("close", (c) => (c === 0 ? ok(out) : ko(new Error(err.slice(-1500)))));
+    p.on("close", (c) => {
+      if (listo) return;
+      listo = true;
+      clearTimeout(t);
+      c === 0 ? ok(out) : ko(new Error(err.slice(-1200)));
+    });
   });
 }
 
@@ -46,6 +60,30 @@ async function resolver(id) {
 }
 
 app.get("/health", (_req, res) => res.json({ ok: true }));
+
+app.get("/debug", async (req, res) => {
+  const id = String(req.query.id || "CFPLIaMpGrY");
+  const info = { cookies: HAY_COOKIES, cliente: [] };
+  if (HAY_COOKIES) {
+    try {
+      const txt = readFileSync("/tmp/cookies.txt", "utf8");
+      info.bytes = txt.length;
+      info.lineasYoutube = txt.split("\n").filter((l) => l.includes("youtube.com")).length;
+    } catch (e) { info.errorLectura = String(e); }
+  }
+  try { info.ytdlp = (await run(["--version"])).trim(); } catch (e) { info.ytdlp = String(e.message); }
+
+  for (const c of ["mweb", "web_safari", "tv", "web_embedded", "android_vr"]) {
+    try {
+      const out = await run([...BASE, "--extractor-args", `youtube:player_client=${c};fetch_pot=always`, "-f", "140/bestaudio", "-j", id]);
+      const j = JSON.parse(out);
+      info[c] = "OK · " + j.title;
+    } catch (e) {
+      info[c] = String(e.message).replace(/\s+/g, " ").slice(-160);
+    }
+  }
+  res.json(info);
+});
 
 app.get("/search", async (req, res) => {
   try {
@@ -90,25 +128,6 @@ app.get("/stream/:id", async (req, res) => {
   } catch (e) {
     res.status(502).json({ error: String(e.message) });
   }
-});
-
-app.get("/debug", async (req, res) => {
-  const hay = existsSync("/tmp/cookies.txt");
-  const info = { cookies: hay };
-  if (hay) {
-    try {
-      const txt = readFileSync("/tmp/cookies.txt", "utf8");
-      info.bytes = txt.length;
-      info.primeraLinea = txt.split("\n")[0];
-      info.lineasYoutube = txt.split("\n").filter((l) => l.includes("youtube.com")).length;
-    } catch (e) { info.errorLectura = String(e); }
-  }
-  try { info.ytdlp = (await run(["--version"])).trim(); } catch (e) { info.ytdlp = String(e.message); }
-  try {
-    const out = await run([...BASE, "-v", "-f", "140/bestaudio", "-j", "CFPLIaMpGrY"]);
-    info.ok = true; info.titulo = JSON.parse(out).title;
-  } catch (e) { info.ok = false; info.traza = String(e.message).slice(-1500); }
-  res.json(info);
 });
 
 app.listen(PORT, "0.0.0.0");
