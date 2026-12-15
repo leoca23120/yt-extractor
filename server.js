@@ -10,7 +10,7 @@ const app = express();
 const BASE = [
   "--no-playlist", "--no-warnings", "--no-progress",
   ...(existsSync("/tmp/cookies.txt") ? ["--cookies", "/tmp/cookies.txt"] : []),
-  "--extractor-args", "youtube:player_client=tv,web_safari,mweb",
+  "--extractor-args", "youtube:player_client=tv_simply,android_vr,web_embedded",
 ];
 
 const cache = new Map();
