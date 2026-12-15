@@ -1,7 +1,7 @@
 import express from "express";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const PORT = process.env.PORT || 10000;
 const SECRET = process.env.SECRET || "";
@@ -10,7 +10,7 @@ const app = express();
 const BASE = [
   "--no-playlist", "--no-warnings", "--no-progress",
   ...(existsSync("/tmp/cookies.txt") ? ["--cookies", "/tmp/cookies.txt"] : []),
-  "--extractor-args", "youtube:player_client=tv_simply,android_vr,web_embedded",
+  "--extractor-args", "youtube:player_client=web,android,tv_simply",
 ];
 
 const cache = new Map();
@@ -28,7 +28,7 @@ function run(args) {
     let out = "", err = "";
     p.stdout.on("data", (d) => (out += d));
     p.stderr.on("data", (d) => (err += d));
-    p.on("close", (c) => (c === 0 ? ok(out) : ko(new Error(err.slice(-400)))));
+    p.on("close", (c) => (c === 0 ? ok(out) : ko(new Error(err.slice(-1500)))));
   });
 }
 
@@ -90,6 +90,25 @@ app.get("/stream/:id", async (req, res) => {
   } catch (e) {
     res.status(502).json({ error: String(e.message) });
   }
+});
+
+app.get("/debug", async (req, res) => {
+  const hay = existsSync("/tmp/cookies.txt");
+  const info = { cookies: hay };
+  if (hay) {
+    try {
+      const txt = readFileSync("/tmp/cookies.txt", "utf8");
+      info.bytes = txt.length;
+      info.primeraLinea = txt.split("\n")[0];
+      info.lineasYoutube = txt.split("\n").filter((l) => l.includes("youtube.com")).length;
+    } catch (e) { info.errorLectura = String(e); }
+  }
+  try { info.ytdlp = (await run(["--version"])).trim(); } catch (e) { info.ytdlp = String(e.message); }
+  try {
+    const out = await run([...BASE, "-v", "-f", "140/bestaudio", "-j", "CFPLIaMpGrY"]);
+    info.ok = true; info.titulo = JSON.parse(out).title;
+  } catch (e) { info.ok = false; info.traza = String(e.message).slice(-1500); }
+  res.json(info);
 });
 
 app.listen(PORT, "0.0.0.0");
