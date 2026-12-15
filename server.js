@@ -11,7 +11,7 @@ const COOKIES = "/tmp/cookies.txt";
 const HAY_COOKIES = existsSync(COOKIES);
 const PLUGINS = "/etc/yt-dlp/plugins";
 
-const COMUN = ["--no-playlist", "--no-warnings", "--no-progress", "--plugin-dirs", PLUGINS];
+const COMUN = ["--no-playlist", "--no-warnings", "--no-progress", "--force-ipv4", "--plugin-dirs", PLUGINS];
 
 const ESTRATEGIAS = [
   { n: "tv_simply", args: ["--extractor-args", "youtube:player_client=tv_simply"] },
