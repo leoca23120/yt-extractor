@@ -6,22 +6,19 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       nodejs npm ca-certificates git \
  && rm -rf /var/lib/apt/lists/*
 
-RUN set -eux; \
-    pip install --no-cache-dir -U yt-dlp; \
-    if ! pip install --no-cache-dir -U bgutil-ytdlp-pot-provider; then echo "PYPI FALLO, uso el repo"; fi; \
-    if ! python3 -c "import yt_dlp_plugins.extractor.getpot_bgutil_http"; then \
-      git clone --depth 1 --branch 2.0.2 \
-        https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil; \
-      pip install --no-cache-dir /opt/bgutil/plugin; \
-      python3 -c "import yt_dlp_plugins.extractor.getpot_bgutil_http"; \
-    fi
+RUN pip install --no-cache-dir -U yt-dlp
 
-RUN set -eux; \
-    test -d /opt/bgutil || git clone --depth 1 --branch 2.0.2 \
-      https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil; \
-    cd /opt/bgutil/server; \
-    npm ci; \
-    npx tsc
+# El generador de tokens
+RUN git clone --depth 1 --branch 2.0.2 \
+      https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git /opt/bgutil
+
+# El plugin, copiado a la carpeta que yt-dlp lee siempre
+RUN mkdir -p /etc/yt-dlp/plugins \
+ && cp -r /opt/bgutil/plugin/yt_dlp_plugins /etc/yt-dlp/plugins/ \
+ && test -f /etc/yt-dlp/plugins/yt_dlp_plugins/extractor/getpot_bgutil_http.py
+
+WORKDIR /opt/bgutil/server
+RUN npm ci && npx tsc
 
 WORKDIR /app
 COPY package.json ./
