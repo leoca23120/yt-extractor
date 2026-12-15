@@ -1,22 +1,31 @@
 import express from "express";
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 const PORT = process.env.PORT || 10000;
 const SECRET = process.env.SECRET || "";
 const app = express();
 
-const HAY_COOKIES = existsSync("/tmp/cookies.txt");
+const COOKIES = "/tmp/cookies.txt";
+const HAY_COOKIES = existsSync(COOKIES);
+const PLUGINS = "/etc/yt-dlp/plugins";
 
-const BASE = [
-  "--no-playlist", "--no-warnings", "--no-progress",
-  ...(HAY_COOKIES ? ["--cookies", "/tmp/cookies.txt"] : []),
-  "--extractor-args", "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416",
-  "--extractor-args", "youtube:player_client=mweb,web_safari,tv;fetch_pot=always",
+const COMUN = ["--no-playlist", "--no-warnings", "--no-progress", "--plugin-dirs", PLUGINS];
+
+const ESTRATEGIAS = [
+  { n: "tv_simply", args: ["--extractor-args", "youtube:player_client=tv_simply"] },
+  { n: "android_vr", args: ["--extractor-args", "youtube:player_client=android_vr"] },
+  { n: "ios", args: ["--extractor-args", "youtube:player_client=ios"] },
+  { n: "android", args: ["--extractor-args", "youtube:player_client=android"] },
+  { n: "tv_simply_pot", args: ["--extractor-args", "youtube:player_client=tv_simply;fetch_pot=always"] },
+  { n: "web_embedded", args: ["--extractor-args", "youtube:player_client=web_embedded"] },
+  { n: "web_cookies", c: true, args: ["--extractor-args", "youtube:player_client=web"] },
+  { n: "mweb_cookies", c: true, args: ["--extractor-args", "youtube:player_client=mweb;fetch_pot=always"] },
 ];
 
 const cache = new Map();
+let preferida = null;
 
 app.use((req, res, next) => {
   res.set("access-control-allow-origin", "*");
@@ -48,23 +57,44 @@ function run(args, ms = 45000) {
 
 const limpio = (s) =>
   s.split("\n")
-    .filter((l) => /ERROR|403|Unable|Sign in|not a bot|playlist|Plugin/i.test(l))
-    .slice(0, 3).join(" | ").slice(0, 280);
+    .filter((l) => /ERROR|403|Unable|Sign in|not a bot|players|Plugin/i.test(l))
+    .slice(0, 3).join(" | ").slice(0, 300);
+
+function argsDe(s, extra = []) {
+  return [...COMUN, ...(s.c && HAY_COOKIES ? ["--cookies", COOKIES] : []), ...s.args, ...extra];
+}
+
+async function conEstrategia(s, id) {
+  const raw = await run(argsDe(s, ["-f", "140/139/251/bestaudio", "-j", id]));
+  return JSON.parse(raw);
+}
+
+async function extraer(id) {
+  const orden = preferida
+    ? [ESTRATEGIAS.find((e) => e.n === preferida), ...ESTRATEGIAS.filter((e) => e.n !== preferida)]
+    : ESTRATEGIAS;
+
+  const fallos = [];
+  for (const s of orden.filter(Boolean)) {
+    try {
+      const info = await conEstrategia(s, id);
+      preferida = s.n;
+      const f = info.requested_formats?.[0] ?? info;
+      if (!f?.url) throw new Error("sin url");
+      const mime = f.ext === "m4a" ? "audio/mp4" : "audio/webm";
+      return { url: f.url, mime, via: s.n };
+    } catch (e) {
+      fallos.push(s.n + ": " + limpio(String(e.message)));
+    }
+  }
+  throw new Error("todas fallaron → " + fallos.join(" ;; ").slice(0, 500));
+}
 
 async function resolver(id) {
   const hit = cache.get(id);
   if (hit && Date.now() - hit.ts < 4 * 3600_000) return hit;
-
-  let raw;
-  try {
-    raw = await run([...BASE, "-f", "140/139/251/bestaudio", "-j", id]);
-  } catch (e) {
-    throw new Error(limpio(String(e.message)) || "fallo");
-  }
-  const info = JSON.parse(raw);
-  const f = info.requested_formats?.[0] ?? info;
-  const mime = f.ext === "m4a" ? "audio/mp4" : "audio/webm";
-  const entry = { url: f.url, mime, ts: Date.now() };
+  const r = await extraer(id);
+  const entry = { ...r, ts: Date.now() };
   cache.set(id, entry);
   return entry;
 }
@@ -73,54 +103,33 @@ app.get("/health", (_req, res) => res.json({ ok: true }));
 
 app.get("/debug", async (req, res) => {
   const id = String(req.query.id || "CFPLIaMpGrY");
-  const out = { cookies: HAY_COOKIES };
+  const out = { cookies: HAY_COOKIES, preferida };
 
-  try { out.ytdlp = (await run(["--version"], 15000)).trim(); } catch (e) { out.ytdlp = "error"; }
-
-  try {
-    const r = await fetch("http://127.0.0.1:4416/ping", { signal: AbortSignal.timeout(4000) });
-    out.potPing = (await r.text()).slice(0, 40);
-  } catch (e) { out.potPing = "MUERTO: " + String(e.message).slice(0, 80); }
+  try { out.ytdlp = (await run(["--version"], 15000)).trim(); } catch (e) { out.ytdlp = "?"; }
 
   try {
-    const r = await fetch("http://127.0.0.1:4416/get_pot", {
-      method: "POST",
-      headers: { "content-type": "application/json" },
-      body: JSON.stringify({ content_binding: "test" }),
-      signal: AbortSignal.timeout(25000),
-    });
-    out.potGenerado = (await r.text()).slice(0, 160);
-  } catch (e) { out.potGenerado = "FALLA: " + String(e.message).slice(0, 120); }
+    out.plugins = readdirSync(PLUGINS + "/yt_dlp_plugins/extractor").join(", ") || "vacio";
+  } catch (e) { out.plugins = "SIN PLUGINS"; }
 
-  try {
-    out.plugin = (await run(["python3", "-c",
-      "import yt_dlp_plugins.extractor as e, pkgutil; print([m.name for m in pkgutil.iter_modules(e.__path__)])"
-    ], 15000)).trim();
-  } catch (e) { out.plugin = "NO HAY PLUGIN"; }
-
-  try {
-    const s = await run([...BASE, "--flat-playlist", "--print", "%(title)s", "ytsearch1:rauw"], 40000);
-    out.busqueda = s.trim().slice(0, 60) || "vacia";
-  } catch (e) { out.busqueda = limpio(String(e.message)) || "error"; }
-
-  for (const c of ["mweb", "tv", "web_safari"]) {
+  for (const s of ESTRATEGIAS) {
     try {
-      const raw = await run([...BASE, "--extractor-args", `youtube:player_client=${c};fetch_pot=always`, "-f", "140/bestaudio", "-j", id], 50000);
-      out[c] = "OK · " + JSON.parse(raw).title;
-    } catch (e) { out[c] = limpio(String(e.message)) || "error"; }
+      const j = await conEstrategia(s, id);
+      out[s.n] = "OK · " + j.title;
+    } catch (e) { out[s.n] = limpio(String(e.message)) || "error"; }
   }
-
   res.json(out);
 });
 
 app.get("/search", async (req, res) => {
   try {
     const q = String(req.query.q ?? "");
-    const raw = await run([
-      ...BASE, "--flat-playlist",
-      "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s",
-      `ytsearch12:${q}`,
-    ]);
+    const s = preferida ? ESTRATEGIAS.find((e) => e.n === preferida) : ESTRATEGIAS[0];
+    let raw;
+    try {
+      raw = await run(argsDe(s, ["--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s", `ytsearch12:${q}`]));
+    } catch (_) {
+      raw = await run(argsDe(ESTRATEGIAS[0], ["--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s", `ytsearch12:${q}`]));
+    }
     const items = raw.trim().split("\n").filter(Boolean).map((line) => {
       const [id, title, channel, duration] = line.split("\t");
       return { id, title, channel, duration: Number(duration) || null };
@@ -133,9 +142,8 @@ app.get("/search", async (req, res) => {
 
 app.get("/meta/:id", async (req, res) => {
   try {
-    const raw = await run([...BASE, "-j", req.params.id]);
-    const i = JSON.parse(raw);
-    res.json({ id: i.id, title: i.title, channel: i.uploader, duration: i.duration, thumb: i.thumbnail });
+    const info = await extraer(req.params.id);
+    res.json({ id: req.params.id, url: info.url, mime: info.mime, via: info.via });
   } catch (e) {
     res.status(502).json({ error: limpio(String(e.message)) });
   }
