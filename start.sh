@@ -4,4 +4,4 @@ cd /opt/bgutil/server
 node build/main.js --host 127.0.0.1 --port 4416 &
 cd /app
 sleep 6
-node server.js
+exec python3 server.py
