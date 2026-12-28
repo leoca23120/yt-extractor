@@ -104,6 +104,17 @@ def thumb_de(renderer):
     return None
 
 
+def mmss(t):
+    try:
+        partes = [int(x) for x in t.strip().split(":")]
+    except Exception:
+        return None
+    s = 0
+    for p in partes:
+        s = s * 60 + p
+    return s or None
+
+
 def a_items(data):
     rs = []
     nodos(data, "musicResponsiveListItemRenderer", rs)
@@ -112,8 +123,19 @@ def a_items(data):
         vid, kind = id_de(r)
         if not vid:
             continue
-        items.append({"id": vid, "kind": kind, "title": txt(r, 0),
-                      "channel": txt(r, 1), "thumb": thumb_de(r), "duration": None})
+        trozos = [t.strip() for t in txt(r, 1).split("•")]
+        th = thumb_de(r)
+        if th:
+            th = th.replace("=w120-h120", "=w544-h544")
+        items.append({
+            "id": vid,
+            "kind": kind,
+            "title": txt(r, 0),
+            "artist": trozos[0] if trozos else "",
+            "album": trozos[1] if len(trozos) > 1 else None,
+            "thumb": th,
+            "duration": mmss(trozos[2]) if len(trozos) > 2 else None,
+        })
     return items
 
 # ---------- yt-dlp (audio) ----------
@@ -244,7 +266,7 @@ class H(BaseHTTPRequestHandler):
                     if len(partes) < 2 or not partes[0]:
                         continue
                     items.append({"id": partes[0], "kind": "song", "title": partes[1],
-                                  "channel": partes[2] if len(partes) > 2 else "",
+                                  "artist": partes[2] if len(partes) > 2 else "",
                                   "thumb": None,
                                   "duration": int(partes[3]) if len(partes) > 3 and partes[3].isdigit() else None})
                 return self._json(200, {"items": items})
