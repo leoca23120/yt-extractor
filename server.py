@@ -10,14 +10,113 @@ if os.environ.get("COOKIES") and not os.path.exists(COOKIES):
     with open(COOKIES, "w", encoding="utf-8") as fh:
         fh.write(os.environ["COOKIES"])
 
-CLIENTES = ["tv_simply", "android_vr", "mweb", "ios", "web_embedded", "web"]
+CLIENTES = ["web_safari", "mweb", "web", "ios", "tv_simply", "android_vr"]
 SEP = "\x1f"
 
 _cache = {}
 _lock = threading.Lock()
 TTL = 4 * 3600
 
+# ---------- YouTube Music (solo metadatos) ----------
+MUSIC_HEADERS = {
+    "content-type": "application/json",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "x-youtube-client-name": "67",
+    "x-youtube-client-version": "1.20250101.01.00",
+    "origin": "https://music.youtube.com",
+    "referer": "https://music.youtube.com/",
+}
+PARAMS = {
+    "songs": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+    "albums": "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D",
+    "artists": "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D",
+    "playlists": "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D",
+}
+_vis = {"v": None, "t": 0}
 
+
+def remix(ruta, cuerpo):
+    if not _vis["v"] or time.time() - _vis["t"] > 3600:
+        base = {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "es", "gl": "ES"}
+        r = urllib.request.urlopen(urllib.request.Request(
+            "https://music.youtube.com/youtubei/v1/visitor_id",
+            data=json.dumps({"context": {"client": base}}).encode(),
+            headers=MUSIC_HEADERS), timeout=20)
+        _vis["v"] = json.loads(r.read()).get("responseContext", {}).get("visitorData")
+        _vis["t"] = time.time()
+    ctx = {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00",
+                      "hl": "es", "gl": "ES", "visitorData": _vis["v"]}}
+    req = urllib.request.Request(
+        "https://music.youtube.com/youtubei/v1/" + ruta,
+        data=json.dumps({**cuerpo, "context": ctx}).encode(),
+        headers=MUSIC_HEADERS)
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
+
+
+def nodos(obj, clave, salida):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == clave and isinstance(v, dict):
+                salida.append(v)
+            nodos(v, clave, salida)
+    elif isinstance(obj, list):
+        for x in obj:
+            nodos(x, clave, salida)
+
+
+def txt(renderer, idx):
+    try:
+        runs = renderer["flexColumns"][idx]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        return "".join(r.get("text", "") for r in runs)
+    except Exception:
+        return ""
+
+
+def id_de(renderer):
+    we, be = [], []
+    nodos(renderer, "watchEndpoint", we)
+    for w in we:
+        if w.get("videoId"):
+            return w["videoId"], "song"
+    nodos(renderer, "browseEndpoint", be)
+    for b in be:
+        bid = b.get("browseId") or ""
+        if bid.startswith("MPREb_"):
+            return bid, "album"
+        if bid.startswith("UC"):
+            return bid, "artist"
+        if bid.startswith("VL"):
+            return bid[2:], "playlist"
+    try:
+        return renderer["playlistItemData"]["videoId"], "song"
+    except Exception:
+        return None, None
+
+
+def thumb_de(renderer):
+    t = []
+    nodos(renderer, "musicThumbnailRenderer", t)
+    for x in t:
+        try:
+            return x["thumbnail"]["thumbnails"][-1]["url"]
+        except Exception:
+            pass
+    return None
+
+
+def a_items(data):
+    rs = []
+    nodos(data, "musicResponsiveListItemRenderer", rs)
+    items = []
+    for r in rs:
+        vid, kind = id_de(r)
+        if not vid:
+            continue
+        items.append({"id": vid, "kind": kind, "title": txt(r, 0),
+                      "channel": txt(r, 1), "thumb": thumb_de(r), "duration": None})
+    return items
+
+# ---------- yt-dlp (audio) ----------
 def args(cliente, extra):
     a = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings",
          "--no-progress", "--force-ipv4", "--retries", "2",
@@ -58,7 +157,6 @@ def extraer(vid):
         hit = _cache.get(vid)
         if hit and time.time() - hit[2] < TTL:
             return hit[0], hit[1], "cache"
-
     fallos = []
     for c in CLIENTES:
         try:
@@ -77,6 +175,7 @@ def extraer(vid):
     raise RuntimeError("todas fallaron -> " + " ;; ".join(fallos)[:400])
 
 
+# ---------- servidor ----------
 class H(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -117,29 +216,45 @@ class H(BaseHTTPRequestHandler):
             for c in CLIENTES:
                 try:
                     j = json.loads(correr(c, ["-j", vid]))
-                    out[c] = str(len(j.get("formats") or [])) + " formatos / " + j.get("title", "")[:30]
+                    fm = j.get("formats") or []
+                    con_n = any("&n=" in (f.get("url") or "") for f in fm)
+                    out[c] = "%d formatos / n=%s / %s" % (
+                        len(fm), "si" if con_n else "no", (j.get("title") or "")[:20])
                 except Exception as e:
                     out[c] = str(e).replace("\n", " ")[:120]
             return self._json(200, out)
 
         if u.path == "/search":
             term = q.get("q", [""])[0]
+            tipo = q.get("type", ["songs"])[0]
             try:
-                out = correr(CLIENTES[0], ["--flat-playlist", "--print",
-                                           "%(id)s" + SEP + "%(title)s" + SEP +
-                                           "%(uploader)s" + SEP + "%(duration)s",
-                                           "ytsearch12:" + term])
+                data = remix("search", {"query": term, "params": PARAMS.get(tipo, PARAMS["songs"])})
+                return self._json(200, {"items": a_items(data)})
+            except Exception:
+                try:
+                    out = correr(CLIENTES[0], ["--flat-playlist", "--print",
+                                               "%(id)s" + SEP + "%(title)s" + SEP +
+                                               "%(uploader)s" + SEP + "%(duration)s",
+                                               "ytsearch12:" + term])
+                except Exception as e:
+                    return self._json(502, {"error": str(e)[-250:]})
+                items = []
+                for linea in out.strip().split("\n"):
+                    partes = linea.split(SEP)
+                    if len(partes) < 2 or not partes[0]:
+                        continue
+                    items.append({"id": partes[0], "kind": "song", "title": partes[1],
+                                  "channel": partes[2] if len(partes) > 2 else "",
+                                  "thumb": None,
+                                  "duration": int(partes[3]) if len(partes) > 3 and partes[3].isdigit() else None})
+                return self._json(200, {"items": items})
+
+        if u.path == "/browse":
+            bid = q.get("id", ["FEmusic_home"])[0]
+            try:
+                return self._json(200, {"items": a_items(remix("browse", {"browseId": bid}))})
             except Exception as e:
                 return self._json(502, {"error": str(e)[-250:]})
-            items = []
-            for linea in out.strip().split("\n"):
-                partes = linea.split(SEP)
-                if len(partes) < 2 or not partes[0]:
-                    continue
-                items.append({"id": partes[0], "title": partes[1],
-                              "channel": partes[2] if len(partes) > 2 else "",
-                              "duration": int(partes[3]) if len(partes) > 3 and partes[3].isdigit() else None})
-            return self._json(200, {"items": items})
 
         if u.path.startswith("/stream/"):
             vid = u.path.split("/")[-1]
