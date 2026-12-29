@@ -150,7 +150,6 @@ def args(cliente, extra, ck):
 
 
 def correr(cliente, extra, timeout=20):
-    # copia propia de las cookies: yt-dlp reescribe el archivo al salir
     ck = None
     if os.path.exists(COOKIES):
         fd, ck = tempfile.mkstemp(suffix=".txt")
@@ -190,9 +189,6 @@ def elegir(formats):
     return utiles[0]
 
 
-SEL = ["-f", "140/139/251/250/249/bestaudio"]
-
-
 def extraer(vid):
     with _lock:
         hit = _cache.get(vid)
@@ -201,11 +197,8 @@ def extraer(vid):
     fallos = []
     for c in CLIENTES:
         try:
-            j = json.loads(correr(c, SEL + ["-j", vid]))
-            lista = j.get("formats") or ([j] if j.get("url") else [])
-            if not lista:
-                raise RuntimeError("sin formatos")
-            f = elegir(lista)
+            j = json.loads(correr(c, ["-f", "ba/b", "-j", vid]))
+            f = j if j.get("url") else elegir(j.get("formats") or [])
             ext = (f.get("ext") or "").lower()
             mime = "audio/mp4" if ext in ("m4a", "mp4") else "audio/webm"
             with _lock:
@@ -266,7 +259,7 @@ class H(BaseHTTPRequestHandler):
                     out["cookie_error"] = str(e)[:80]
             for c in CLIENTES:
                 try:
-                    j = json.loads(correr(c, SEL + ["-j", vid]))
+                    j = json.loads(correr(c, ["-j", vid]))
                     fm = j.get("formats") or []
                     con_n = any("&n=" in (f.get("url") or "") for f in fm)
                     out[c] = "%d formatos / n=%s / %s" % (
@@ -274,6 +267,15 @@ class H(BaseHTTPRequestHandler):
                 except Exception as e:
                     out[c] = str(e).replace("\n", " ")[:120]
             return self._json(200, out)
+
+        if u.path == "/formats":
+            vid = q.get("id", ["ImGgRztt8EE"])[0]
+            c = q.get("c", [CLIENTES[0]])[0]
+            try:
+                texto = correr(c, ["-F", vid], 25)
+                return self._json(200, {"cliente": c, "salida": texto[-3000:]})
+            except Exception as e:
+                return self._json(502, {"cliente": c, "error": str(e)[-400:]})
 
         if u.path == "/search":
             term = q.get("q", [""])[0]
