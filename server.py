@@ -182,7 +182,7 @@ def extraer(vid):
     fallos = []
     for c in CLIENTES:
         try:
-            j = json.loads(correr(c, ["-j", vid]))
+            j = json.loads(correr(c, ["-f", "140/139/251/250/249/bestaudio", "-j", vid]))
             lista = j.get("formats") or ([j] if j.get("url") else [])
             if not lista:
                 raise RuntimeError("sin formatos")
@@ -237,7 +237,7 @@ class H(BaseHTTPRequestHandler):
                    "plugin": os.path.exists("/etc/yt-dlp/plugins/yt_dlp_plugins/extractor/getpot_bgutil_http.py")}
             for c in CLIENTES:
                 try:
-                    j = json.loads(correr(c, ["-j", vid]))
+                    j = json.loads(correr(c, ["-f", "140/139/251/250/249/bestaudio", "-j", vid]))
                     fm = j.get("formats") or []
                     con_n = any("&n=" in (f.get("url") or "") for f in fm)
                     out[c] = "%d formatos / n=%s / %s" % (
