@@ -232,7 +232,7 @@ class H(BaseHTTPRequestHandler):
             return self._json(401, {"error": "no autorizado"})
 
         if u.path == "/debug":
-            vid = q.get("id", ["CFPLIaMpGrY"])[0]
+            vid = q.get("id", ["ImGgRztt8EE"])[0]
             out = {"cookies": os.path.exists(COOKIES),
                    "plugin": os.path.exists("/etc/yt-dlp/plugins/yt_dlp_plugins/extractor/getpot_bgutil_http.py")}
             for c in CLIENTES:
@@ -267,7 +267,7 @@ class H(BaseHTTPRequestHandler):
                         continue
                     items.append({"id": partes[0], "kind": "song", "title": partes[1],
                                   "artist": partes[2] if len(partes) > 2 else "",
-                                  "thumb": None,
+                                  "album": None, "thumb": None,
                                   "duration": int(partes[3]) if len(partes) > 3 and partes[3].isdigit() else None})
                 return self._json(200, {"items": items})
 
