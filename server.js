@@ -1,169 +1,351 @@
-import express from "express";
-import { spawn } from "node:child_process";
-import { Readable } from "node:stream";
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import os, sys, json, time, shutil, tempfile, threading, subprocess, urllib.request, urllib.error
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlparse, parse_qs
 
-const PORT = process.env.PORT || 10000;
-const SECRET = process.env.SECRET || "";
-const app = express();
+SECRET = os.environ.get("SECRET", "")
+PORT = int(os.environ.get("PORT", "10000"))
+COOKIES = "/tmp/cookies.txt"
 
-const COOKIES = "/tmp/cookies.txt";
-const HAY_COOKIES = existsSync(COOKIES);
-const PLUGINS = "/etc/yt-dlp/plugins";
+if os.environ.get("COOKIES") and not os.path.exists(COOKIES):
+    with open(COOKIES, "w", encoding="utf-8") as fh:
+        fh.write(os.environ["COOKIES"])
 
-const COMUN = ["--no-playlist", "--no-warnings", "--no-progress", "--force-ipv4", "--plugin-dirs", PLUGINS];
+CLIENTES = ["web_safari", "mweb", "web", "ios", "tv_simply", "android_vr"]
+SEP = "\x1f"
 
-const ESTRATEGIAS = [
-  { n: "tv_simply", args: ["--extractor-args", "youtube:player_client=tv_simply"] },
-  { n: "android_vr", args: ["--extractor-args", "youtube:player_client=android_vr"] },
-  { n: "ios", args: ["--extractor-args", "youtube:player_client=ios"] },
-  { n: "android", args: ["--extractor-args", "youtube:player_client=android"] },
-  { n: "tv_simply_pot", args: ["--extractor-args", "youtube:player_client=tv_simply;fetch_pot=always"] },
-  { n: "web_embedded", args: ["--extractor-args", "youtube:player_client=web_embedded"] },
-  { n: "web_cookies", c: true, args: ["--extractor-args", "youtube:player_client=web"] },
-  { n: "mweb_cookies", c: true, args: ["--extractor-args", "youtube:player_client=mweb;fetch_pot=always"] },
-];
+_cache = {}
+_lock = threading.Lock()
+TTL = 4 * 3600
 
-const cache = new Map();
-let preferida = null;
-
-app.use((req, res, next) => {
-  res.set("access-control-allow-origin", "*");
-  res.set("access-control-expose-headers", "content-range, content-length, accept-ranges");
-  if (SECRET && req.query.k !== SECRET) return res.status(401).json({ error: "no autorizado" });
-  next();
-});
-
-function run(args, ms = 45000) {
-  return new Promise((ok, ko) => {
-    const p = spawn("yt-dlp", args);
-    let out = "", err = "", listo = false;
-    const t = setTimeout(() => {
-      if (listo) return;
-      listo = true;
-      try { p.kill("SIGKILL"); } catch (_) {}
-      ko(new Error("timeout"));
-    }, ms);
-    p.stdout.on("data", (d) => (out += d));
-    p.stderr.on("data", (d) => (err += d));
-    p.on("close", (c) => {
-      if (listo) return;
-      listo = true;
-      clearTimeout(t);
-      c === 0 ? ok(out) : ko(new Error(err));
-    });
-  });
+# ---------- YouTube Music (solo metadatos) ----------
+MUSIC_HEADERS = {
+    "content-type": "application/json",
+    "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)",
+    "x-youtube-client-name": "67",
+    "x-youtube-client-version": "1.20250101.01.00",
+    "origin": "https://music.youtube.com",
+    "referer": "https://music.youtube.com/",
 }
-
-const limpio = (s) =>
-  s.split("\n")
-    .filter((l) => /ERROR|403|Unable|Sign in|not a bot|players|Plugin/i.test(l))
-    .slice(0, 3).join(" | ").slice(0, 300);
-
-function argsDe(s, extra = []) {
-  return [...COMUN, ...(s.c && HAY_COOKIES ? ["--cookies", COOKIES] : []), ...s.args, ...extra];
+PARAMS = {
+    "songs": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D",
+    "albums": "EgWKAQIYAWoKEAkQChAFEAMQBA%3D%3D",
+    "artists": "EgWKAQIgAWoKEAkQChAFEAMQBA%3D%3D",
+    "playlists": "EgWKAQIoAWoKEAkQChAFEAMQBA%3D%3D",
 }
+_vis = {"v": None, "t": 0}
 
-async function conEstrategia(s, id) {
-  const raw = await run(argsDe(s, ["-f", "140/139/251/bestaudio", "-j", id]));
-  return JSON.parse(raw);
-}
 
-async function extraer(id) {
-  const orden = preferida
-    ? [ESTRATEGIAS.find((e) => e.n === preferida), ...ESTRATEGIAS.filter((e) => e.n !== preferida)]
-    : ESTRATEGIAS;
+def remix(ruta, cuerpo):
+    if not _vis["v"] or time.time() - _vis["t"] > 3600:
+        base = {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00", "hl": "es", "gl": "ES"}
+        r = urllib.request.urlopen(urllib.request.Request(
+            "https://music.youtube.com/youtubei/v1/visitor_id",
+            data=json.dumps({"context": {"client": base}}).encode(),
+            headers=MUSIC_HEADERS), timeout=20)
+        _vis["v"] = json.loads(r.read()).get("responseContext", {}).get("visitorData")
+        _vis["t"] = time.time()
+    ctx = {"client": {"clientName": "WEB_REMIX", "clientVersion": "1.20250101.01.00",
+                      "hl": "es", "gl": "ES", "visitorData": _vis["v"]}}
+    req = urllib.request.Request(
+        "https://music.youtube.com/youtubei/v1/" + ruta,
+        data=json.dumps({**cuerpo, "context": ctx}).encode(),
+        headers=MUSIC_HEADERS)
+    return json.loads(urllib.request.urlopen(req, timeout=20).read())
 
-  const fallos = [];
-  for (const s of orden.filter(Boolean)) {
-    try {
-      const info = await conEstrategia(s, id);
-      preferida = s.n;
-      const f = info.requested_formats?.[0] ?? info;
-      if (!f?.url) throw new Error("sin url");
-      const mime = f.ext === "m4a" ? "audio/mp4" : "audio/webm";
-      return { url: f.url, mime, via: s.n };
-    } catch (e) {
-      fallos.push(s.n + ": " + limpio(String(e.message)));
-    }
-  }
-  throw new Error("todas fallaron → " + fallos.join(" ;; ").slice(0, 500));
-}
 
-async function resolver(id) {
-  const hit = cache.get(id);
-  if (hit && Date.now() - hit.ts < 4 * 3600_000) return hit;
-  const r = await extraer(id);
-  const entry = { ...r, ts: Date.now() };
-  cache.set(id, entry);
-  return entry;
-}
+def nodos(obj, clave, salida):
+    if isinstance(obj, dict):
+        for k, v in obj.items():
+            if k == clave and isinstance(v, dict):
+                salida.append(v)
+            nodos(v, clave, salida)
+    elif isinstance(obj, list):
+        for x in obj:
+            nodos(x, clave, salida)
 
-app.get("/health", (_req, res) => res.json({ ok: true }));
 
-app.get("/debug", async (req, res) => {
-  const id = String(req.query.id || "CFPLIaMpGrY");
-  const out = { cookies: HAY_COOKIES, preferida };
+def txt(renderer, idx):
+    try:
+        runs = renderer["flexColumns"][idx]["musicResponsiveListItemFlexColumnRenderer"]["text"]["runs"]
+        return "".join(r.get("text", "") for r in runs)
+    except Exception:
+        return ""
 
-  try { out.ytdlp = (await run(["--version"], 15000)).trim(); } catch (e) { out.ytdlp = "?"; }
 
-  try {
-    out.plugins = readdirSync(PLUGINS + "/yt_dlp_plugins/extractor").join(", ") || "vacio";
-  } catch (e) { out.plugins = "SIN PLUGINS"; }
+def id_de(renderer):
+    we, be = [], []
+    nodos(renderer, "watchEndpoint", we)
+    for w in we:
+        if w.get("videoId"):
+            return w["videoId"], "song"
+    nodos(renderer, "browseEndpoint", be)
+    for b in be:
+        bid = b.get("browseId") or ""
+        if bid.startswith("MPREb_"):
+            return bid, "album"
+        if bid.startswith("UC"):
+            return bid, "artist"
+        if bid.startswith("VL"):
+            return bid[2:], "playlist"
+    try:
+        return renderer["playlistItemData"]["videoId"], "song"
+    except Exception:
+        return None, None
 
-  for (const s of ESTRATEGIAS) {
-    try {
-      const j = await conEstrategia(s, id);
-      out[s.n] = "OK · " + j.title;
-    } catch (e) { out[s.n] = limpio(String(e.message)) || "error"; }
-  }
-  res.json(out);
-});
 
-app.get("/search", async (req, res) => {
-  try {
-    const q = String(req.query.q ?? "");
-    const s = preferida ? ESTRATEGIAS.find((e) => e.n === preferida) : ESTRATEGIAS[0];
-    let raw;
-    try {
-      raw = await run(argsDe(s, ["--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s", `ytsearch12:${q}`]));
-    } catch (_) {
-      raw = await run(argsDe(ESTRATEGIAS[0], ["--flat-playlist", "--print", "%(id)s\t%(title)s\t%(uploader)s\t%(duration)s", `ytsearch12:${q}`]));
-    }
-    const items = raw.trim().split("\n").filter(Boolean).map((line) => {
-      const [id, title, channel, duration] = line.split("\t");
-      return { id, title, channel, duration: Number(duration) || null };
-    });
-    res.json({ items });
-  } catch (e) {
-    res.status(502).json({ error: limpio(String(e.message)) });
-  }
-});
+def thumb_de(renderer):
+    t = []
+    nodos(renderer, "musicThumbnailRenderer", t)
+    for x in t:
+        try:
+            return x["thumbnail"]["thumbnails"][-1]["url"]
+        except Exception:
+            pass
+    return None
 
-app.get("/meta/:id", async (req, res) => {
-  try {
-    const info = await extraer(req.params.id);
-    res.json({ id: req.params.id, url: info.url, mime: info.mime, via: info.via });
-  } catch (e) {
-    res.status(502).json({ error: limpio(String(e.message)) });
-  }
-});
 
-app.get("/stream/:id", async (req, res) => {
-  try {
-    const { url, mime } = await resolver(req.params.id);
-    const up = await fetch(url, { headers: req.headers.range ? { range: req.headers.range } : {} });
-    if (!up.ok && up.status !== 206) throw new Error(`origen ${up.status}`);
-    res.status(up.status).set({
-      "content-type": mime,
-      "accept-ranges": "bytes",
-      "content-length": up.headers.get("content-length") ?? "",
-      "content-range": up.headers.get("content-range") ?? "",
-    });
-    Readable.fromWeb(up.body).pipe(res);
-  } catch (e) {
-    res.status(502).json({ error: limpio(String(e.message)) });
-  }
-});
+def mmss(t):
+    try:
+        partes = [int(x) for x in t.strip().split(":")]
+    except Exception:
+        return None
+    s = 0
+    for p in partes:
+        s = s * 60 + p
+    return s or None
 
-app.listen(PORT, "0.0.0.0");
+
+def a_items(data):
+    rs = []
+    nodos(data, "musicResponsiveListItemRenderer", rs)
+    items = []
+    for r in rs:
+        vid, kind = id_de(r)
+        if not vid:
+            continue
+        trozos = [t.strip() for t in txt(r, 1).split("•")]
+        th = thumb_de(r)
+        if th:
+            th = th.replace("=w120-h120", "=w544-h544")
+        items.append({
+            "id": vid,
+            "kind": kind,
+            "title": txt(r, 0),
+            "artist": trozos[0] if trozos else "",
+            "album": trozos[1] if len(trozos) > 1 else None,
+            "thumb": th,
+            "duration": mmss(trozos[2]) if len(trozos) > 2 else None,
+        })
+    return items
+
+# ---------- yt-dlp (audio) ----------
+def args(cliente, extra, ck):
+    a = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings",
+         "--no-progress", "--force-ipv4", "--retries", "1",
+         "--socket-timeout", "12", "--user-agent", "Mozilla/5.0"]
+    if ck:
+        a += ["--cookies", ck]
+    a += ["--extractor-args", "youtube:player_client=" + cliente]
+    return a + extra
+
+
+def correr(cliente, extra, timeout=20):
+    # copia propia de las cookies: yt-dlp reescribe el archivo al salir
+    ck = None
+    if os.path.exists(COOKIES):
+        fd, ck = tempfile.mkstemp(suffix=".txt")
+        os.close(fd)
+        try:
+            shutil.copyfile(COOKIES, ck)
+        except Exception:
+            ck = None
+    try:
+        p = subprocess.run(args(cliente, extra, ck), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+    finally:
+        if ck:
+            try:
+                os.unlink(ck)
+            except Exception:
+                pass
+    if p.returncode != 0:
+        raise RuntimeError((p.stderr or "fallo")[-200:])
+    return p.stdout
+
+
+def elegir(formats):
+    utiles = [f for f in formats if f.get("url")]
+    if not utiles:
+        raise RuntimeError("sin formatos utilizables")
+    audio = [f for f in utiles if f.get("acodec") not in (None, "none")
+             and f.get("vcodec") in (None, "none")]
+    if audio:
+        audio.sort(key=lambda f: (f.get("ext") == "m4a", f.get("abr") or 0), reverse=True)
+        return audio[0]
+    completos = [f for f in utiles if f.get("acodec") not in (None, "none")]
+    if completos:
+        completos.sort(key=lambda f: (f.get("ext") == "mp4", f.get("tbr") or f.get("abr") or 0),
+                       reverse=True)
+        return completos[0]
+    return utiles[0]
+
+
+SEL = ["-f", "140/139/251/250/249/bestaudio"]
+
+
+def extraer(vid):
+    with _lock:
+        hit = _cache.get(vid)
+        if hit and time.time() - hit[2] < TTL:
+            return hit[0], hit[1], "cache"
+    fallos = []
+    for c in CLIENTES:
+        try:
+            j = json.loads(correr(c, SEL + ["-j", vid]))
+            lista = j.get("formats") or ([j] if j.get("url") else [])
+            if not lista:
+                raise RuntimeError("sin formatos")
+            f = elegir(lista)
+            ext = (f.get("ext") or "").lower()
+            mime = "audio/mp4" if ext in ("m4a", "mp4") else "audio/webm"
+            with _lock:
+                _cache[vid] = (f["url"], mime, time.time())
+            return f["url"], mime, c
+        except Exception as e:
+            fallos.append(c + ": " + str(e).replace("\n", " ")[-90:])
+    raise RuntimeError("todas fallaron -> " + " ;; ".join(fallos)[:400])
+
+
+# ---------- servidor ----------
+class H(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+
+    def log_message(self, *a):
+        pass
+
+    def _json(self, code, obj):
+        b = json.dumps(obj, ensure_ascii=False).encode()
+        try:
+            self.send_response(code)
+            self.send_header("content-type", "application/json; charset=utf-8")
+            self.send_header("content-length", str(len(b)))
+            self.send_header("access-control-allow-origin", "*")
+            self.end_headers()
+            self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+
+    def do_OPTIONS(self):
+        self.send_response(204)
+        self.send_header("access-control-allow-origin", "*")
+        self.send_header("access-control-allow-headers", "authorization, content-type")
+        self.send_header("access-control-allow-methods", "GET, OPTIONS")
+        self.send_header("content-length", "0")
+        self.end_headers()
+
+    def do_GET(self):
+        u = urlparse(self.path)
+        q = parse_qs(u.query)
+
+        if u.path == "/health":
+            return self._json(200, {"ok": True})
+
+        if SECRET and q.get("k", [""])[0] != SECRET:
+            return self._json(401, {"error": "no autorizado"})
+
+        if u.path == "/debug":
+            vid = q.get("id", ["ImGgRztt8EE"])[0]
+            out = {"cookies": os.path.exists(COOKIES),
+                   "plugin": os.path.exists("/etc/yt-dlp/plugins/yt_dlp_plugins/extractor/getpot_bgutil_http.py")}
+            if os.path.exists(COOKIES):
+                try:
+                    ck = open(COOKIES, encoding="utf-8", errors="replace").read()
+                    out["cookie_sid"] = "SID" in ck
+                    out["cookie_lineas"] = len([l for l in ck.splitlines() if l and not l.startswith("#")])
+                except Exception as e:
+                    out["cookie_error"] = str(e)[:80]
+            for c in CLIENTES:
+                try:
+                    j = json.loads(correr(c, SEL + ["-j", vid]))
+                    fm = j.get("formats") or []
+                    con_n = any("&n=" in (f.get("url") or "") for f in fm)
+                    out[c] = "%d formatos / n=%s / %s" % (
+                        len(fm), "si" if con_n else "no", (j.get("title") or "")[:20])
+                except Exception as e:
+                    out[c] = str(e).replace("\n", " ")[:120]
+            return self._json(200, out)
+
+        if u.path == "/search":
+            term = q.get("q", [""])[0]
+            tipo = q.get("type", ["songs"])[0]
+            try:
+                data = remix("search", {"query": term, "params": PARAMS.get(tipo, PARAMS["songs"])})
+                return self._json(200, {"items": a_items(data)})
+            except Exception:
+                try:
+                    out = correr(CLIENTES[0], ["--flat-playlist", "--print",
+                                               "%(id)s" + SEP + "%(title)s" + SEP +
+                                               "%(uploader)s" + SEP + "%(duration)s",
+                                               "ytsearch12:" + term])
+                except Exception as e:
+                    return self._json(502, {"error": str(e)[-250:]})
+                items = []
+                for linea in out.strip().split("\n"):
+                    partes = linea.split(SEP)
+                    if len(partes) < 2 or not partes[0]:
+                        continue
+                    items.append({"id": partes[0], "kind": "song", "title": partes[1],
+                                  "artist": partes[2] if len(partes) > 2 else "",
+                                  "album": None, "thumb": None,
+                                  "duration": int(partes[3]) if len(partes) > 3 and partes[3].isdigit() else None})
+                return self._json(200, {"items": items})
+
+        if u.path == "/browse":
+            bid = q.get("id", ["FEmusic_home"])[0]
+            try:
+                return self._json(200, {"items": a_items(remix("browse", {"browseId": bid}))})
+            except Exception as e:
+                return self._json(502, {"error": str(e)[-250:]})
+
+        if u.path.startswith("/stream/"):
+            vid = u.path.split("/")[-1]
+            try:
+                url, mime, _via = extraer(vid)
+            except Exception as e:
+                return self._json(502, {"error": str(e)})
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+                if self.headers.get("Range"):
+                    req.add_header("Range", self.headers["Range"])
+                up = urllib.request.urlopen(req, timeout=30)
+            except urllib.error.HTTPError as e:
+                with _lock:
+                    _cache.pop(vid, None)
+                return self._json(502, {"error": "origen " + str(e.code)})
+            except Exception as e:
+                return self._json(502, {"error": str(e)[:200]})
+            self.send_response(up.getcode())
+            self.send_header("content-type", mime)
+            self.send_header("accept-ranges", "bytes")
+            self.send_header("access-control-allow-origin", "*")
+            self.send_header("access-control-expose-headers", "content-range, content-length, accept-ranges")
+            for h in ("content-length", "content-range"):
+                v = up.headers.get(h)
+                if v:
+                    self.send_header(h, v)
+            self.end_headers()
+            try:
+                while True:
+                    trozo = up.read(65536)
+                    if not trozo:
+                        break
+                    self.wfile.write(trozo)
+            except Exception:
+                pass
+            return
+
+        self._json(404, {"error": "ruta desconocida"})
+
+
+print("Servidor en el puerto %d" % PORT, flush=True)
+ThreadingHTTPServer(("0.0.0.0", PORT), H).serve_forever()
