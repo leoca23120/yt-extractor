@@ -168,7 +168,8 @@ def correr(cliente, extra, timeout=20):
             except Exception:
                 pass
     if p.returncode != 0:
-        raise RuntimeError((p.stderr or "fallo")[-200:])
+        err = (p.stderr or "fallo").replace("\n", " ")
+        raise RuntimeError((err[:300] + " ... " + err[-200:])[-500:])
     return p.stdout
 
 
@@ -196,16 +197,20 @@ def extraer(vid):
             return hit[0], hit[1], "cache"
     fallos = []
     for c in CLIENTES:
-        try:
-            j = json.loads(correr(c, ["-f", "ba/b", "-j", vid]))
-            f = j if j.get("url") else elegir(j.get("formats") or [])
-            ext = (f.get("ext") or "").lower()
-            mime = "audio/mp4" if ext in ("m4a", "mp4") else "audio/webm"
-            with _lock:
-                _cache[vid] = (f["url"], mime, time.time())
-            return f["url"], mime, c
-        except Exception as e:
-            fallos.append(c + ": " + str(e).replace("\n", " ")[-90:])
+        for intento in range(2):
+            try:
+                j = json.loads(correr(c, ["-f", "ba/b", "-j", vid]))
+                f = j if j.get("url") else elegir(j.get("formats") or [])
+                ext = (f.get("ext") or "").lower()
+                mime = "audio/mp4" if ext in ("m4a", "mp4") else "audio/webm"
+                with _lock:
+                    _cache[vid] = (f["url"], mime, time.time())
+                return f["url"], mime, c
+            except Exception as e:
+                if intento == 1:
+                    fallos.append(c + ": " + str(e).replace("\n", " ")[-90:])
+                else:
+                    time.sleep(1.5)
     raise RuntimeError("todas fallaron -> " + " ;; ".join(fallos)[:400])
 
 
@@ -271,11 +276,14 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/formats":
             vid = q.get("id", ["ImGgRztt8EE"])[0]
             c = q.get("c", [CLIENTES[0]])[0]
-            try:
-                texto = correr(c, ["-F", vid], 25)
-                return self._json(200, {"cliente": c, "salida": texto[-3000:]})
-            except Exception as e:
-                return self._json(502, {"cliente": c, "error": str(e)[-400:]})
+            lista = CLIENTES if c == "all" else [c]
+            out = {}
+            for cl in lista:
+                try:
+                    out[cl] = correr(cl, ["-v", "-F", vid], 30)[-1500:]
+                except Exception as e:
+                    out[cl] = "ERROR " + str(e)
+            return self._json(200, {"id": vid, "res": out})
 
         if u.path == "/search":
             term = q.get("q", [""])[0]
