@@ -1,4 +1,4 @@
-import os, sys, json, time, threading, subprocess, urllib.request, urllib.error
+import os, sys, json, time, shutil, tempfile, threading, subprocess, urllib.request, urllib.error
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 
@@ -139,19 +139,35 @@ def a_items(data):
     return items
 
 # ---------- yt-dlp (audio) ----------
-def args(cliente, extra):
+def args(cliente, extra, ck):
     a = [sys.executable, "-m", "yt_dlp", "--no-playlist", "--no-warnings",
-         "--no-progress", "--force-ipv4", "--retries", "2",
-         "--socket-timeout", "15", "--user-agent", "Mozilla/5.0"]
-    if os.path.exists(COOKIES):
-        a += ["--cookies", COOKIES]
+         "--no-progress", "--force-ipv4", "--retries", "1",
+         "--socket-timeout", "12", "--user-agent", "Mozilla/5.0"]
+    if ck:
+        a += ["--cookies", ck]
     a += ["--extractor-args", "youtube:player_client=" + cliente]
     return a + extra
 
 
-def correr(cliente, extra, timeout=30):
-    p = subprocess.run(args(cliente, extra), capture_output=True, text=True,
-                       encoding="utf-8", errors="replace", timeout=timeout)
+def correr(cliente, extra, timeout=20):
+    # copia propia de las cookies: yt-dlp reescribe el archivo al salir
+    ck = None
+    if os.path.exists(COOKIES):
+        fd, ck = tempfile.mkstemp(suffix=".txt")
+        os.close(fd)
+        try:
+            shutil.copyfile(COOKIES, ck)
+        except Exception:
+            ck = None
+    try:
+        p = subprocess.run(args(cliente, extra, ck), capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout)
+    finally:
+        if ck:
+            try:
+                os.unlink(ck)
+            except Exception:
+                pass
     if p.returncode != 0:
         raise RuntimeError((p.stderr or "fallo")[-200:])
     return p.stdout
@@ -174,6 +190,9 @@ def elegir(formats):
     return utiles[0]
 
 
+SEL = ["-f", "140/139/251/250/249/bestaudio"]
+
+
 def extraer(vid):
     with _lock:
         hit = _cache.get(vid)
@@ -182,7 +201,7 @@ def extraer(vid):
     fallos = []
     for c in CLIENTES:
         try:
-            j = json.loads(correr(c, ["-f", "140/139/251/250/249/bestaudio", "-j", vid]))
+            j = json.loads(correr(c, SEL + ["-j", vid]))
             lista = j.get("formats") or ([j] if j.get("url") else [])
             if not lista:
                 raise RuntimeError("sin formatos")
@@ -206,12 +225,15 @@ class H(BaseHTTPRequestHandler):
 
     def _json(self, code, obj):
         b = json.dumps(obj, ensure_ascii=False).encode()
-        self.send_response(code)
-        self.send_header("content-type", "application/json; charset=utf-8")
-        self.send_header("content-length", str(len(b)))
-        self.send_header("access-control-allow-origin", "*")
-        self.end_headers()
-        self.wfile.write(b)
+        try:
+            self.send_response(code)
+            self.send_header("content-type", "application/json; charset=utf-8")
+            self.send_header("content-length", str(len(b)))
+            self.send_header("access-control-allow-origin", "*")
+            self.end_headers()
+            self.wfile.write(b)
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
 
     def do_OPTIONS(self):
         self.send_response(204)
@@ -235,9 +257,16 @@ class H(BaseHTTPRequestHandler):
             vid = q.get("id", ["ImGgRztt8EE"])[0]
             out = {"cookies": os.path.exists(COOKIES),
                    "plugin": os.path.exists("/etc/yt-dlp/plugins/yt_dlp_plugins/extractor/getpot_bgutil_http.py")}
+            if os.path.exists(COOKIES):
+                try:
+                    ck = open(COOKIES, encoding="utf-8", errors="replace").read()
+                    out["cookie_sid"] = "SID" in ck
+                    out["cookie_lineas"] = len([l for l in ck.splitlines() if l and not l.startswith("#")])
+                except Exception as e:
+                    out["cookie_error"] = str(e)[:80]
             for c in CLIENTES:
                 try:
-                    j = json.loads(correr(c, ["-f", "140/139/251/250/249/bestaudio", "-j", vid]))
+                    j = json.loads(correr(c, SEL + ["-j", vid]))
                     fm = j.get("formats") or []
                     con_n = any("&n=" in (f.get("url") or "") for f in fm)
                     out[c] = "%d formatos / n=%s / %s" % (
